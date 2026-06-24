@@ -1,0 +1,731 @@
+---
+- name: Preparar equipo Ubuntu 24.04 - Aula DAM
+  hosts: dam
+  become: true
+  gather_facts: true
+
+  vars_files:
+    - vars/vault-dam.yml
+
+  vars:
+    # Cambia a true SOLO al final, justo antes de capturar la imagen con FOG.
+    # Si es true, el equipo se apagará automáticamente al terminar.
+    preparar_para_fog: false
+
+    aula_user: "dam"
+    aula_users:
+      - admon
+      - distancia
+      - "dam"
+      - examen
+
+    managed_users:
+      - name: distancia
+        password: "{{ vault_password_distancia }}"
+        salt: aulasDist01
+      - name: "dam"
+        password: "{{ vault_password_dam }}"
+        salt: aulasDAM01
+      - name: examen
+        password: "{{ vault_password_examen }}"
+        salt: aulasExam01
+
+    vscode_extensions:
+      - yzhang.markdown-all-in-one
+      - shd101wyy.markdown-preview-enhanced
+
+    docker_apt_arch_map:
+      x86_64: amd64
+      aarch64: arm64
+      armv7l: armhf
+    docker_apt_arch: "{{ docker_apt_arch_map.get(ansible_architecture, ansible_architecture) }}"
+
+    critical_packages:
+      - git
+      - libreoffice
+      - openssh-server
+      - flameshot
+      - gimp
+      - vlc
+      - filezilla
+      - p7zip-full
+      - curl
+      - wget
+      - vim
+      - nano
+      - htop
+      - tree
+      - net-tools
+      - unzip
+      - software-properties-common
+      - ca-certificates
+      - gnupg
+      - lsb-release
+      - jq
+      - python3-apt
+      - python3-passlib
+      - python3-launchpadlib
+      - snapd
+      - default-jdk
+      - default-jre
+      - apache2
+      - apache2-utils
+      - php
+      - libapache2-mod-php
+      - php-mysql
+      - php-xml
+      - php-mbstring
+      - php-curl
+      - php-zip
+      - php-gd
+      - php-cli
+      - php-sqlite3
+      - basex
+      - clusterssh
+      - gitk
+      - git-gui
+      - gitg
+      - meld
+      - virt-viewer
+      - spice-client-gtk
+      - spice-vdagent
+      - xmlcopyeditor
+      - build-essential
+      - python3
+      - python3-pip
+      - python3-venv
+      - python3-full
+      - mysql-client
+      - sqlite3
+      - mysql-server
+      - traceroute
+      - tcpdump
+      - dnsutils
+      - virtualbox
+      - dconf-cli
+      - libglib2.0-bin
+
+    optional_security_packages:
+      - gnupg
+      - kleopatra
+      - openssl
+      - veracrypt
+      - cryptsetup
+      - rsync
+      - borgbackup
+      - restic
+      - duplicity
+      - nmap
+      - wireshark
+      - aircrack-ng
+      - hydra
+      - john
+      - chkrootkit
+      - rkhunter
+      - ufw
+      - iptables
+      - nftables
+      - fail2ban
+      - apparmor-utils
+      - mdadm
+      - gparted
+      - testdisk
+      - hashdeep
+      - binwalk
+      - sleuthkit
+      - autopsy
+      - crunch
+
+    snap_classic_apps:
+      - code
+      - eclipse
+
+    snap_regular_apps:
+      - mysql-workbench-community
+      - chromium
+
+  pre_tasks:
+    - name: Confirmar que la distribución es Ubuntu
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == "Ubuntu"
+        fail_msg: "Este playbook está preparado para Ubuntu 24.04. Distribución detectada: {{ ansible_distribution }}."
+
+    - name: Confirmar que la versión principal es Ubuntu 24.04
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution_version is version('24.04', '>=')
+          - ansible_distribution_version is version('25.00', '<')
+        fail_msg: "Este playbook está preparado para Ubuntu 24.04.x. Versión detectada: {{ ansible_distribution_version }}."
+
+  tasks:
+    - name: Actualizar caché APT inicial
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Instalar herramientas mínimas para repositorios
+      ansible.builtin.apt:
+        name:
+          - software-properties-common
+          - ca-certificates
+          - curl
+          - wget
+          - gnupg
+          - lsb-release
+          - python3-apt
+          - python3-launchpadlib
+        state: present
+
+    - name: Activar repositorio universe
+      ansible.builtin.command: add-apt-repository -y universe
+      changed_when: false
+
+    - name: Activar repositorio multiverse
+      ansible.builtin.command: add-apt-repository -y multiverse
+      changed_when: false
+
+    - name: Actualizar caché APT tras activar repositorios
+      ansible.builtin.apt:
+        update_cache: true
+
+    - name: Actualizar completamente el sistema
+      ansible.builtin.apt:
+        upgrade: dist
+
+    - name: Configurar zona horaria Europe/Madrid
+      community.general.timezone:
+        name: Europe/Madrid
+
+    - name: Generar locale español
+      community.general.locale_gen:
+        name: es_ES.UTF-8
+        state: present
+
+    - name: Configurar LANG por defecto
+      ansible.builtin.lineinfile:
+        path: /etc/default/locale
+        regexp: '^LANG='
+        line: 'LANG=es_ES.UTF-8'
+        create: true
+        mode: '0644'
+
+    - name: Configurar LANGUAGE por defecto
+      ansible.builtin.lineinfile:
+        path: /etc/default/locale
+        regexp: '^LANGUAGE='
+        line: 'LANGUAGE=es_ES:es'
+        create: true
+        mode: '0644'
+
+    - name: Configurar modelo de teclado
+      ansible.builtin.lineinfile:
+        path: /etc/default/keyboard
+        regexp: '^XKBMODEL='
+        line: 'XKBMODEL="pc105"'
+        create: true
+        mode: '0644'
+
+    - name: Configurar distribución de teclado española
+      ansible.builtin.lineinfile:
+        path: /etc/default/keyboard
+        regexp: '^XKBLAYOUT='
+        line: 'XKBLAYOUT="es"'
+        create: true
+        mode: '0644'
+
+    - name: Configurar variante de teclado vacía
+      ansible.builtin.lineinfile:
+        path: /etc/default/keyboard
+        regexp: '^XKBVARIANT='
+        line: 'XKBVARIANT=""'
+        create: true
+        mode: '0644'
+
+    - name: Configurar opciones de teclado vacías
+      ansible.builtin.lineinfile:
+        path: /etc/default/keyboard
+        regexp: '^XKBOPTIONS='
+        line: 'XKBOPTIONS=""'
+        create: true
+        mode: '0644'
+
+    - name: Preconfigurar Wireshark para permitir capturas sin root
+      ansible.builtin.debconf:
+        name: wireshark-common
+        question: wireshark-common/install-setuid
+        value: 'true'
+        vtype: boolean
+
+    - name: Instalar paquetes importantes por APT
+      ansible.builtin.apt:
+        name: "{{ critical_packages }}"
+        state: present
+        update_cache: true
+
+    - name: Activar módulo rewrite de Apache
+      ansible.builtin.command: a2enmod rewrite
+      register: apache_rewrite_result
+      changed_when: "'already enabled' not in (apache_rewrite_result.stdout + apache_rewrite_result.stderr)"
+
+    - name: Permitir .htaccess en /var/www/html para desarrollo web local
+      ansible.builtin.copy:
+        dest: /etc/apache2/conf-available/dam-localdev.conf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          <Directory /var/www/html>
+              Options Indexes FollowSymLinks
+              AllowOverride All
+              Require all granted
+          </Directory>
+
+    - name: Activar configuración local de Apache para DAM
+      ansible.builtin.command: a2enconf dam-localdev
+      register: apache_dam_conf_result
+      changed_when: "'already enabled' not in (apache_dam_conf_result.stdout + apache_dam_conf_result.stderr)"
+
+    - name: Activar y reiniciar Apache
+      ansible.builtin.systemd:
+        name: apache2
+        enabled: true
+        state: restarted
+
+    - name: Asegurar que UFW queda desactivado
+      ansible.builtin.command: ufw --force disable
+      register: ufw_disable_result
+      changed_when: "'Firewall stopped' in ufw_disable_result.stdout or 'Firewall disabled' in ufw_disable_result.stdout"
+      failed_when: false
+
+    - name: Instalar herramientas de seguridad opcionales individualmente
+      ansible.builtin.apt:
+        name: "{{ item }}"
+        state: present
+      loop: "{{ optional_security_packages }}"
+      register: optional_security_results
+      failed_when: false
+
+    - name: Avisar de paquetes de seguridad omitidos
+      ansible.builtin.debug:
+        msg: "Paquete de seguridad omitido o no disponible por APT: {{ item.item }}"
+      loop: "{{ optional_security_results.results | default([]) }}"
+      when: item.failed | default(false)
+
+    - name: Eliminar paquetes antiguos de Veyon de Ubuntu si existen
+      ansible.builtin.apt:
+        name:
+          - veyon-service
+          - veyon-configurator
+          - libveyon-core
+        state: absent
+        purge: true
+        autoremove: true
+      failed_when: false
+
+    - name: Añadir PPA oficial estable de Veyon
+      ansible.builtin.apt_repository:
+        repo: ppa:veyon/stable
+        state: present
+        update_cache: true
+
+    - name: Instalar Veyon desde PPA oficial estable
+      ansible.builtin.apt:
+        name: veyon
+        state: present
+        update_cache: true
+
+    - name: Desactivar Wayland para compatibilidad con Veyon
+      ansible.builtin.lineinfile:
+        path: /etc/gdm3/custom.conf
+        regexp: '^#?WaylandEnable='
+        line: 'WaylandEnable=false'
+
+    - name: Activar servicio Veyon
+      ansible.builtin.systemd:
+        name: veyon.service
+        enabled: true
+        state: started
+      register: veyon_service_result
+      failed_when: false
+
+    - name: Mostrar versión de Veyon instalada
+      ansible.builtin.command: veyon-cli --version
+      register: veyon_version_result
+      changed_when: false
+      failed_when: false
+
+    - name: Mostrar resultado de versión de Veyon
+      ansible.builtin.debug:
+        msg: "{{ veyon_version_result.stdout | default('No se pudo obtener la versión de Veyon') }}"
+
+    - name: Crear directorio de keyrings para Docker
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: '0755'
+
+    - name: Descargar clave GPG oficial de Docker
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: '0644'
+
+    - name: Añadir repositorio oficial de Docker
+      ansible.builtin.apt_repository:
+        repo: "deb [arch={{ docker_apt_arch }} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable"
+        filename: docker
+        state: present
+        update_cache: true
+
+    - name: Instalar Docker Engine y Docker Compose v2
+      ansible.builtin.apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-compose-plugin
+        state: present
+        update_cache: true
+
+    - name: Comprobar arquitectura para Google Chrome
+      ansible.builtin.assert:
+        that:
+          - ansible_architecture == 'x86_64'
+        fail_msg: "Google Chrome estable .deb solo se instalará en amd64/x86_64. Arquitectura detectada: {{ ansible_architecture }}."
+
+    - name: Descargar Google Chrome estable oficial
+      ansible.builtin.get_url:
+        url: https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+        dest: /tmp/google-chrome-stable_current_amd64.deb
+        mode: '0644'
+
+    - name: Instalar Google Chrome estable
+      ansible.builtin.apt:
+        deb: /tmp/google-chrome-stable_current_amd64.deb
+
+    - name: Instalar snaps clásicos opcionales
+      community.general.snap:
+        name: "{{ item }}"
+        classic: true
+        state: present
+      loop: "{{ snap_classic_apps }}"
+      register: snap_classic_results
+      failed_when: false
+
+    - name: Avisar de snaps clásicos omitidos
+      ansible.builtin.debug:
+        msg: "Snap clásico omitido o fallido: {{ item.item }}"
+      loop: "{{ snap_classic_results.results | default([]) }}"
+      when: item.failed | default(false)
+
+    - name: Instalar snaps normales opcionales
+      community.general.snap:
+        name: "{{ item }}"
+        state: present
+      loop: "{{ snap_regular_apps }}"
+      register: snap_regular_results
+      failed_when: false
+
+    - name: Avisar de snaps normales omitidos
+      ansible.builtin.debug:
+        msg: "Snap normal omitido o fallido: {{ item.item }}"
+      loop: "{{ snap_regular_results.results | default([]) }}"
+      when: item.failed | default(false)
+
+    - name: Detectar URL de la última release estable de GanttProject
+      ansible.builtin.shell: |
+        set -o pipefail
+        curl -fsSL https://api.github.com/repos/bardsoftware/ganttproject/releases/latest           | jq -r '.assets[] | select(.name | test("ganttproject.*_all\\.deb$")) | .browser_download_url'           | head -n 1
+      args:
+        executable: /bin/bash
+      register: ganttproject_url_result
+      changed_when: false
+      failed_when: false
+
+    - name: Descargar GanttProject si se ha detectado paquete .deb
+      ansible.builtin.get_url:
+        url: "{{ ganttproject_url_result.stdout }}"
+        dest: /tmp/ganttproject-latest.deb
+        mode: '0644'
+      register: ganttproject_download_result
+      failed_when: false
+      when: ganttproject_url_result.stdout | length > 0
+
+    - name: Instalar GanttProject si se ha descargado correctamente
+      ansible.builtin.apt:
+        deb: /tmp/ganttproject-latest.deb
+      register: ganttproject_install_result
+      failed_when: false
+      when:
+        - ganttproject_url_result.stdout | length > 0
+        - not (ganttproject_download_result.failed | default(false))
+
+    - name: Avisar si GanttProject se omite
+      ansible.builtin.debug:
+        msg: "GanttProject no se ha instalado. No se detectó/descargó una release .deb válida o falló la instalación. Se continúa."
+      when: >-
+        (ganttproject_url_result.stdout | length == 0)
+        or (ganttproject_download_result.failed | default(false))
+        or (ganttproject_install_result.failed | default(false))
+
+    - name: Detectar URL de la última release Linux amd64 de GitHub Desktop comunitario
+      ansible.builtin.shell: |
+        set -o pipefail
+        curl -fsSL https://api.github.com/repos/shiftkey/desktop/releases/latest           | jq -r '.assets[] | select(.name | test("GitHubDesktop-linux.*amd64.*\\.deb$")) | .browser_download_url'           | head -n 1
+      args:
+        executable: /bin/bash
+      register: github_desktop_url_result
+      changed_when: false
+      failed_when: false
+
+    - name: Descargar GitHub Desktop comunitario para Linux si se ha detectado paquete .deb
+      ansible.builtin.get_url:
+        url: "{{ github_desktop_url_result.stdout }}"
+        dest: /tmp/github-desktop-linux-amd64.deb
+        mode: '0644'
+      register: github_desktop_download_result
+      failed_when: false
+      when: github_desktop_url_result.stdout | length > 0
+
+    - name: Instalar GitHub Desktop comunitario para Linux
+      ansible.builtin.apt:
+        deb: /tmp/github-desktop-linux-amd64.deb
+      register: github_desktop_install_result
+      failed_when: false
+      when:
+        - github_desktop_url_result.stdout | length > 0
+        - not (github_desktop_download_result.failed | default(false))
+
+    - name: Avisar si GitHub Desktop se omite
+      ansible.builtin.debug:
+        msg: "GitHub Desktop para Linux no se ha instalado. No se detectó/descargó una release .deb válida o falló la instalación. Se continúa."
+      when: >-
+        (github_desktop_url_result.stdout | length == 0)
+        or (github_desktop_download_result.failed | default(false))
+        or (github_desktop_install_result.failed | default(false))
+
+    - name: Descargar PSeInt para GNU/Linux 64 bits
+      ansible.builtin.get_url:
+        url: https://sourceforge.net/projects/pseint/files/20250314/pseint-l64-20250314.tgz/download
+        dest: /tmp/pseint-l64-20250314.tgz
+        mode: '0644'
+      register: pseint_download_result
+      failed_when: false
+
+    - name: Instalar PSeInt en /opt
+      ansible.builtin.unarchive:
+        src: /tmp/pseint-l64-20250314.tgz
+        dest: /opt
+        remote_src: true
+        owner: root
+        group: root
+        creates: /opt/pseint/pseint
+      register: pseint_unarchive_result
+      failed_when: false
+      when: not (pseint_download_result.failed | default(false))
+
+    - name: Crear enlace de PSeInt en /usr/local/bin
+      ansible.builtin.file:
+        src: /opt/pseint/pseint
+        dest: /usr/local/bin/pseint
+        state: link
+        force: true
+      when:
+        - not (pseint_download_result.failed | default(false))
+        - not (pseint_unarchive_result.failed | default(false))
+
+    - name: Crear lanzador de PSeInt
+      ansible.builtin.copy:
+        dest: /usr/share/applications/pseint.desktop
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Desktop Entry]
+          Type=Application
+          Name=PSeInt
+          Comment=Intérprete de pseudocódigo en español
+          Exec=/opt/pseint/pseint
+          Terminal=false
+          Categories=Development;Education;
+      when:
+        - not (pseint_download_result.failed | default(false))
+        - not (pseint_unarchive_result.failed | default(false))
+
+    - name: Avisar si PSeInt se omite
+      ansible.builtin.debug:
+        msg: "PSeInt no se ha instalado. Falló la descarga o la extracción del paquete GNU/Linux 64 bits. Se continúa."
+      when: >-
+        (pseint_download_result.failed | default(false))
+        or (pseint_unarchive_result.failed | default(false))
+
+    - name: Asegurar que admon pertenece a sudo
+      ansible.builtin.user:
+        name: admon
+        groups: sudo
+        append: true
+
+    - name: Añadir admon al grupo docker
+      ansible.builtin.user:
+        name: admon
+        groups: docker
+        append: true
+
+    - name: Añadir admon al grupo vboxusers
+      ansible.builtin.user:
+        name: admon
+        groups: vboxusers
+        append: true
+
+    - name: Crear usuarios gestionados sin sudo
+      ansible.builtin.user:
+        name: "{{ item.name }}"
+        comment: "{{ item.name }}"
+        shell: /bin/bash
+        create_home: true
+        password: "{{ item.password | ansible.builtin.password_hash('sha512', item.salt) }}"
+        update_password: always
+      loop: "{{ managed_users }}"
+
+    - name: Quitar sudo a usuarios gestionados si lo tuvieran
+      ansible.builtin.command: "gpasswd -d {{ item.name }} sudo"
+      loop: "{{ managed_users }}"
+      register: remove_sudo_results
+      changed_when: false
+      failed_when: false
+
+    - name: Configurar contraseñas sin caducidad para usuarios gestionados
+      ansible.builtin.command: "chage -M -1 {{ item.name }}"
+      loop: "{{ managed_users }}"
+      changed_when: false
+
+    - name: Comprobar si existe el grupo wireshark
+      ansible.builtin.getent:
+        database: group
+        key: wireshark
+        fail_key: false
+
+    - name: Añadir todos los usuarios al grupo wireshark si existe
+      ansible.builtin.user:
+        name: "{{ item }}"
+        groups: wireshark
+        append: true
+      loop: "{{ aula_users }}"
+      when: ansible_facts.getent_group.wireshark is defined
+
+    - name: Comprobar si VS Code está instalado por Snap
+      ansible.builtin.stat:
+        path: /snap/bin/code
+      register: code_snap_binary
+
+    - name: Instalar extensiones de VS Code para todos los usuarios
+      ansible.builtin.command: "/snap/bin/code --install-extension {{ item.1 }} --force"
+      become_user: "{{ item.0 }}"
+      environment:
+        HOME: "/home/{{ item.0 }}"
+      loop: "{{ aula_users | product(vscode_extensions) | list }}"
+      register: vscode_extension_results
+      changed_when: false
+      failed_when: false
+      when: code_snap_binary.stat.exists
+
+    - name: Configurar atajo Alt+Super+F para Flameshot en todos los usuarios
+      ansible.builtin.shell: |
+        set -e
+        dbus-run-session -- bash -c '
+          gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "["/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/flameshot/"]"
+          gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/flameshot/ name "Flameshot"
+          gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/flameshot/ command "flameshot gui"
+          gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/flameshot/ binding "<Alt><Super>f"
+        '
+      args:
+        executable: /bin/bash
+      become_user: "{{ item }}"
+      environment:
+        HOME: "/home/{{ item }}"
+      loop: "{{ aula_users }}"
+      register: flameshot_shortcut_results
+      failed_when: false
+
+    - name: Activar servicio SSH al arranque
+      ansible.builtin.systemd:
+        name: ssh
+        enabled: true
+        state: started
+
+    - name: Limpieza normal de APT
+      ansible.builtin.apt:
+        autoremove: true
+        autoclean: true
+
+    - name: Mostrar resumen final
+      ansible.builtin.debug:
+        msg:
+          - "Playbook DAM completado."
+          - "Usuarios esperados: {{ aula_users | join(', ') }}."
+          - "Si has añadido usuarios a docker/wireshark/vboxusers, puede ser necesario cerrar sesión y volver a entrar."
+          - "Packet Tracer queda pendiente fuera de este playbook. GitKraken, Audacity, Shotcut y Link NAS no se instalan."
+
+    - name: Preparar imagen para FOG - limpieza final opcional
+      when: preparar_para_fog | bool
+      block:
+        - name: Limpiar temporales
+          ansible.builtin.shell: |
+            rm -rf /tmp/* /var/tmp/*
+          args:
+            executable: /bin/bash
+          changed_when: true
+
+        - name: Rotar journal
+          ansible.builtin.command: journalctl --rotate
+          changed_when: false
+          failed_when: false
+
+        - name: Vaciar journal
+          ansible.builtin.command: journalctl --vacuum-time=1s
+          changed_when: false
+          failed_when: false
+
+        - name: Eliminar historiales de Bash
+          ansible.builtin.shell: |
+            rm -f /root/.bash_history
+            find /home -name ".bash_history" -delete || true
+          args:
+            executable: /bin/bash
+          changed_when: true
+
+        - name: Vaciar machine-id
+          ansible.builtin.copy:
+            content: ""
+            dest: /etc/machine-id
+            owner: root
+            group: root
+            mode: '0444'
+
+        - name: Rehacer enlace de machine-id de D-Bus
+          ansible.builtin.shell: |
+            rm -f /var/lib/dbus/machine-id
+            ln -sf /etc/machine-id /var/lib/dbus/machine-id
+          args:
+            executable: /bin/bash
+          changed_when: true
+
+        - name: Eliminar claves SSH del host para regenerarlas en cada clon
+          ansible.builtin.shell: |
+            rm -f /etc/ssh/ssh_host_*
+          args:
+            executable: /bin/bash
+          changed_when: true
+
+        - name: Aviso previo al apagado para captura FOG
+          ansible.builtin.debug:
+            msg:
+              - "Sistema preparado para FOG."
+              - "El equipo se apagará ahora. No lo arranques de nuevo antes de capturar la imagen."
+
+        - name: Apagar equipo para capturar con FOG
+          ansible.builtin.command: /sbin/shutdown -h now
+          async: 1
+          poll: 0
+          ignore_errors: true

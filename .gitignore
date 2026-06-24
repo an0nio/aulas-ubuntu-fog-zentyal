@@ -1,0 +1,21 @@
+# Logs
+*.log
+logs/
+
+# Backups temporales
+*.bak
+*.backup
+*.tmp
+*~
+
+# Ansible
+*.retry
+.ansible/
+
+# Editor
+.vscode/
+.idea/
+
+# Sistema
+.DS_Store
+Thumbs.db

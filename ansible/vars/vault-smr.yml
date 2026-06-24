@@ -1,0 +1,9 @@
+---
+# PLANTILLA. Sustituye estos valores y cifra el archivo con:
+# ansible-vault encrypt vars/vault-smr.yml
+#
+# No se incluye contraseña de admon porque se crea durante la instalación de Ubuntu
+# y el playbook no debe modificarla.
+vault_password_distancia: "CAMBIAME"
+vault_password_smr: "CAMBIAME"
+vault_password_examen: "CAMBIAME"
