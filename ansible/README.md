@@ -315,3 +315,155 @@ Es normal la primera vez. Las partes más lentas suelen ser:
 - Snap,
 - MySQL Server,
 - herramientas de seguridad.
+
+## 9. Formatear y montar automáticamente el segundo disco
+
+Además de los playbooks de preparación de SMR y DAM, existe un playbook específico para preparar el segundo disco duro de los equipos:
+
+```text
+montar-disco-datos.yml
+```
+
+Este playbook está pensado para ejecutarse **después de desplegar la imagen con FOG**, no antes de capturarla.
+
+La razón es importante: si se monta el segundo disco en la imagen maestra antes de capturar, el archivo `/etc/fstab` podría quedar con el UUID del disco del equipo maestro. Al desplegar la imagen en otros equipos, ese UUID no tendría por qué coincidir.
+
+### Qué hace este playbook
+
+El playbook:
+
+1. Detecta en qué disco está instalado el sistema operativo.
+2. Busca un segundo disco físico que no sea el disco del sistema.
+3. Filtra ese disco por tamaño esperado.
+4. Falla si encuentra 0 discos candidatos o más de 1.
+5. Borra el disco candidato.
+6. Crea una tabla de particiones GPT.
+7. Crea una partición ocupando todo el disco.
+8. Formatea la partición en `ext4`.
+9. La monta en `/datos`.
+10. Añade el montaje a `/etc/fstab` usando el UUID de la partición.
+
+Por seguridad, el playbook no formatea nada salvo que se confirme explícitamente con:
+
+```bash
+-e formatear_disco_datos=true
+```
+
+### Variables principales
+
+Dentro del playbook se pueden ajustar estas variables:
+
+```yaml
+data_mount_point: /datos
+data_fs_label: DATOS
+data_fstype: ext4
+data_mount_mode: "0777"
+data_disk_min_gb: 900
+data_disk_max_gb: 1100
+formatear_disco_datos: false
+```
+
+El rango `data_disk_min_gb` y `data_disk_max_gb` debe adaptarse al tamaño del disco que se quiere usar como disco de datos.
+
+Ejemplos:
+
+```yaml
+# Discos de 1 TB
+data_disk_min_gb: 900
+data_disk_max_gb: 1100
+
+# Discos de 500 GB
+data_disk_min_gb: 450
+data_disk_max_gb: 550
+
+# Discos de 240/256 GB
+data_disk_min_gb: 220
+data_disk_max_gb: 280
+```
+
+### Ejecución recomendada en un solo equipo
+
+Primero se debe probar en un único equipo:
+
+```bash
+ansible-playbook -i inventory.ini montar-disco-datos.yml \
+  --ask-pass \
+  --ask-become-pass \
+  --limit dam-pc01 \
+  -e formatear_disco_datos=true
+```
+
+Si se usa clave SSH:
+
+```bash
+ansible-playbook -i inventory.ini montar-disco-datos.yml \
+  --ask-become-pass \
+  --limit dam-pc01 \
+  -e formatear_disco_datos=true
+```
+
+### Ejecución indicando otro tamaño de disco
+
+Ejemplo para discos de 500 GB:
+
+```bash
+ansible-playbook -i inventory.ini montar-disco-datos.yml \
+  --ask-pass \
+  --ask-become-pass \
+  --limit dam-pc01 \
+  -e formatear_disco_datos=true \
+  -e data_disk_min_gb=450 \
+  -e data_disk_max_gb=550
+```
+
+### Ejecución en varios equipos
+
+Después de probarlo correctamente en un equipo, se puede ejecutar sobre un grupo o sobre todo el inventario:
+
+```bash
+ansible-playbook -i inventory.ini montar-disco-datos.yml \
+  --ask-pass \
+  --ask-become-pass \
+  -e formatear_disco_datos=true
+```
+
+### Comprobación posterior
+
+En cada equipo se puede comprobar con:
+
+```bash
+lsblk -f
+findmnt /datos
+df -h /datos
+cat /etc/fstab
+```
+
+Debe aparecer una partición montada en:
+
+```text
+/datos
+```
+
+y en `/etc/fstab` debe aparecer una línea similar a:
+
+```text
+UUID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx /datos ext4 defaults,nofail,x-systemd.device-timeout=10 0 0
+```
+
+### Advertencia importante
+
+Este playbook es destructivo cuando se ejecuta con:
+
+```bash
+-e formatear_disco_datos=true
+```
+
+El disco de datos detectado se borra completamente.
+
+Para reducir el riesgo, el playbook solo continúa si detecta exactamente un disco candidato que:
+
+- no es el disco donde está instalado `/`;
+- no es extraíble;
+- está dentro del rango de tamaño configurado.
+
+Si detecta más de un candidato, se detiene y no formatea nada.

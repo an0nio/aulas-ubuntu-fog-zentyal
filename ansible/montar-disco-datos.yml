@@ -1,0 +1,223 @@
+---
+- name: Formatear y montar el disco de datos del aula
+  hosts: all
+  become: true
+
+  vars:
+    data_mount_point: /datos
+    data_fs_label: DATOS
+    data_fstype: ext4
+    data_mount_mode: "0777"
+
+    # Ajustar al tamaño esperado del segundo disco.
+    # 1 TB: 900-1100
+    # 500 GB: 450-550
+    # 240/256 GB: 220-280
+    data_disk_min_gb: 900
+    data_disk_max_gb: 1100
+
+    # Seguridad: por defecto NO formatea nada.
+    # Hay que ejecutar con: -e formatear_disco_datos=true
+    formatear_disco_datos: false
+
+  tasks:
+    - name: Comprobar confirmación explícita para formatear
+      ansible.builtin.assert:
+        that:
+          - formatear_disco_datos | bool
+        fail_msg: |
+          Este playbook FORMATEA el disco de datos.
+
+          Para ejecutarlo de verdad:
+
+          ansible-playbook -i inventory.ini montar-disco-datos.yml \
+            --ask-pass --ask-become-pass \
+            --limit dam-pc01 \
+            -e formatear_disco_datos=true
+
+    - name: Aviso destructivo
+      ansible.builtin.debug:
+        msg: |
+          ATENCIÓN: se buscará un disco que NO sea el del sistema,
+          dentro del rango {{ data_disk_min_gb }}-{{ data_disk_max_gb }} GB,
+          y se borrará, particionará, formateará y montará en {{ data_mount_point }}.
+
+    - name: Detectar disco donde está montado el sistema /
+      ansible.builtin.shell: |
+        set -e
+        root_src="$(findmnt -n -o SOURCE /)"
+        root_real="$(readlink -f "$root_src")"
+        lsblk -no PKNAME "$root_real" | head -n1
+      args:
+        executable: /bin/bash
+      register: root_disk
+      changed_when: false
+
+    - name: Fallar si no se detecta el disco del sistema
+      ansible.builtin.fail:
+        msg: "No se pudo detectar el disco del sistema. Salida: {{ root_disk.stdout }}"
+      when: root_disk.stdout | length == 0
+
+    - name: Mostrar disco del sistema
+      ansible.builtin.debug:
+        msg: "El sistema está en /dev/{{ root_disk.stdout }}"
+
+    - name: Detectar discos candidatos de datos por tamaño
+      ansible.builtin.shell: |
+        set -euo pipefail
+
+        min_bytes=$(( {{ data_disk_min_gb | int }} * 1000 * 1000 * 1000 ))
+        max_bytes=$(( {{ data_disk_max_gb | int }} * 1000 * 1000 * 1000 ))
+        root_disk="{{ root_disk.stdout }}"
+
+        lsblk -dnbo NAME,TYPE,SIZE,RM,MODEL,SERIAL \
+          | while read -r name type size rm model serial; do
+              [ "$type" = "disk" ] || continue
+              [ "$rm" = "0" ] || continue
+              [ "$name" != "$root_disk" ] || continue
+              [ "$size" -ge "$min_bytes" ] || continue
+              [ "$size" -le "$max_bytes" ] || continue
+              echo "/dev/$name|$size|$model|$serial"
+            done
+      args:
+        executable: /bin/bash
+      register: data_disk_candidates_raw
+      changed_when: false
+
+    - name: Mostrar candidatos detectados
+      ansible.builtin.debug:
+        var: data_disk_candidates_raw.stdout_lines
+
+    - name: Fallar si no hay exactamente un disco candidato
+      ansible.builtin.fail:
+        msg: |
+          No se puede decidir de forma segura qué disco formatear.
+
+          Disco del sistema:
+          /dev/{{ root_disk.stdout }}
+
+          Rango esperado:
+          {{ data_disk_min_gb }}-{{ data_disk_max_gb }} GB
+
+          Candidatos detectados:
+          {{ data_disk_candidates_raw.stdout_lines }}
+
+          Debe haber exactamente un candidato.
+      when: data_disk_candidates_raw.stdout_lines | length != 1
+
+    - name: Guardar disco de datos detectado
+      ansible.builtin.set_fact:
+        data_disk: "{{ data_disk_candidates_raw.stdout_lines[0].split('|')[0] }}"
+
+    - name: Mostrar disco elegido
+      ansible.builtin.debug:
+        msg: "El disco de datos elegido para FORMATEAR es {{ data_disk }}"
+
+    - name: Comprobar que el disco elegido no contiene /
+      ansible.builtin.shell: |
+        set -e
+        findmnt -n -o SOURCE / | grep -q "^{{ data_disk }}" && echo "ROOT_EN_DISCO" || true
+      args:
+        executable: /bin/bash
+      register: root_on_data_disk
+      changed_when: false
+
+    - name: Fallar si el disco elegido contiene el sistema
+      ansible.builtin.fail:
+        msg: "Seguridad: {{ data_disk }} parece contener el sistema. No se formatea."
+      when: root_on_data_disk.stdout == "ROOT_EN_DISCO"
+
+    - name: Desmontar particiones existentes del disco de datos si estuvieran montadas
+      ansible.builtin.shell: |
+        set -e
+        lsblk -nrpo NAME,MOUNTPOINT "{{ data_disk }}" \
+          | awk '$2!="" {print $1}' \
+          | sort -r \
+          | while read -r part; do
+              umount "$part" || true
+            done
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+    - name: Borrar firmas antiguas del disco de datos
+      ansible.builtin.command: "wipefs -a {{ data_disk }}"
+      changed_when: true
+
+    - name: Crear tabla GPT y partición única
+      ansible.builtin.command: >
+        parted -s {{ data_disk }}
+        mklabel gpt
+        mkpart primary ext4 1MiB 100%
+      changed_when: true
+
+    - name: Informar al kernel de la nueva tabla
+      ansible.builtin.command: "partprobe {{ data_disk }}"
+      changed_when: false
+      failed_when: false
+
+    - name: Esperar a udev
+      ansible.builtin.command: udevadm settle
+      changed_when: false
+
+    - name: Detectar partición recién creada
+      ansible.builtin.shell: |
+        set -e
+        lsblk -nrpo NAME,TYPE "{{ data_disk }}" | awk '$2=="part" {print $1; exit}'
+      args:
+        executable: /bin/bash
+      register: data_partition_detected
+      changed_when: false
+
+    - name: Fallar si no se detecta partición
+      ansible.builtin.fail:
+        msg: "No se ha detectado ninguna partición en {{ data_disk }}."
+      when: data_partition_detected.stdout | length == 0
+
+    - name: Guardar partición de datos
+      ansible.builtin.set_fact:
+        data_partition: "{{ data_partition_detected.stdout }}"
+
+    - name: Formatear partición en ext4
+      ansible.builtin.command: "mkfs.ext4 -F -L {{ data_fs_label }} {{ data_partition }}"
+      changed_when: true
+
+    - name: Obtener UUID de la partición
+      ansible.builtin.command: "blkid -s UUID -o value {{ data_partition }}"
+      register: data_partition_uuid
+      changed_when: false
+
+    - name: Crear punto de montaje
+      ansible.builtin.file:
+        path: "{{ data_mount_point }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ data_mount_mode }}"
+
+    - name: Montar disco por UUID y persistir en fstab
+      ansible.posix.mount:
+        path: "{{ data_mount_point }}"
+        src: "UUID={{ data_partition_uuid.stdout }}"
+        fstype: "{{ data_fstype }}"
+        opts: defaults,nofail,x-systemd.device-timeout=10
+        state: mounted
+
+    - name: Ajustar permisos del punto de montaje ya montado
+      ansible.builtin.file:
+        path: "{{ data_mount_point }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ data_mount_mode }}"
+
+    - name: Mostrar resultado final
+      ansible.builtin.debug:
+        msg: |
+          Disco de datos preparado correctamente.
+
+          Disco: {{ data_disk }}
+          Partición: {{ data_partition }}
+          UUID: {{ data_partition_uuid.stdout }}
+          Montaje: {{ data_mount_point }}
+          FSTYPE: {{ data_fstype }}
